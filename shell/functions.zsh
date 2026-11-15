@@ -679,6 +679,10 @@ deploy() {
   # serviceName overrides only the services.json key / systemd unit
   # serverFolder overrides only the /srv/ directory (defaults to local folder name)
   if [[ -f "deploy.json" ]]; then
+    if ! jq -e 'type == "object"' deploy.json >/dev/null 2>&1; then
+      echo "❌ deploy.json must contain a valid JSON object. Deployment aborted."
+      return 1
+    fi
     local name_override=$(jq -r '.serviceName // empty' deploy.json 2>/dev/null)
     if [[ -n "$name_override" ]]; then
       service_name="$name_override"
@@ -690,6 +694,20 @@ deploy() {
     db_path=$(jq -r '.database.path // empty' deploy.json)
     migrations_dir=$(jq -r '.database.migrationsDir // empty' deploy.json)
     health_check_cmd=$(jq -r '.healthCheck // empty' deploy.json)
+  fi
+
+  # Reject an incomplete DB workflow before build, Git push or any SSH call.
+  # --auto permits services with no database block, but an explicit block must work.
+  if [[ "$deploy_mode" == "db" ]] || { [[ "$deploy_mode" == "auto" && -f deploy.json ]] && jq -e 'has("database")' deploy.json >/dev/null 2>&1; }; then
+    if [[ ! -f deploy.json ]] || ! jq -e '
+      .database | if type == "object" then
+        [.path, .migrate, .validate] | all(.[]; type == "string" and test("\\S"))
+      else false end
+    ' deploy.json >/dev/null 2>&1; then
+      echo "❌ Database deployment requires non-empty database.path, database.migrate and database.validate in deploy.json."
+      echo "   Deployment aborted. Use --no-db only for an intended code-only deploy."
+      return 1
+    fi
   fi
 
   # Resolve --auto into db / no-db
@@ -727,8 +745,6 @@ deploy() {
       has_database=true
       echo "📊 Database migration will run on the server: $db_path"
     fi
-  elif [[ "$deploy_mode" == "db" ]]; then
-    echo "⚠️  --db requested but no database configured in deploy.json — continuing code-only"
   fi
 
   # Step 1: Local build (optional)
@@ -804,7 +820,8 @@ deploy() {
 
   if ! ssh -t $SIG_SERVER "$deploy_cmd"; then
     echo "────────────────────────────────────────"
-    echo "❌ Deployment failed! (server attempted auto-recovery to the previous version)"
+    echo "❌ Remote deployment failed or the SSH connection was interrupted."
+    echo "   Check server status and logs; recovery is reported by the server."
     echo ""
     echo "Useful commands:"
     echo "  deploy_status $service_name"

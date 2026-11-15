@@ -11,7 +11,11 @@ The deployment system supports **optional** database migration with:
 - Local rehearsal against production data (`db_pull` / `db_migrate_test` / `db_validate_test`)
 - Custom health checks after deployment
 
-**This is completely optional** — services without database configuration deploy normally.
+Services without a database use `deploy --no-db`, or `deploy --auto` without a
+database block. `deploy --db` requires non-empty `database.path`,
+`database.migrate` and `database.validate` strings. The shell aborts before
+building, pushing or connecting to the server if this configuration is missing.
+`deploy --auto` also rejects an incomplete database block.
 
 **Why server-side?** SQLite in WAL mode is *three* files (`db.sqlite`, `-wal`, `-shm`). Downloading/uploading only the main file while sidecars exist corrupts the database — SQLite replays the stale WAL over the new file on boot. The server-side workflow stops the service first, snapshots with `VACUUM INTO` (which folds the WAL into one consistent file), migrates the snapshot, and always removes sidecars when swapping files. The live database is only ever replaced by a file that has already migrated and validated.
 
